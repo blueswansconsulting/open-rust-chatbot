@@ -118,6 +118,31 @@ plain expiry times with no identifiers: `orc-teaser-closed` (a visitor closed th
 `orc-lead-sent` (they sent their details: 30 days). The
 source art and a moving demo are in [examples/avatars](examples/avatars/).
 
+### Optional host engagement callback
+
+Set `window.openRustChatbot.onEvent` before loading the widget to receive a fixed event name
+as its **only** argument. There is no built-in analytics network request, new identifier or
+additional analytics storage. The host is responsible for consent and any reporting.
+
+```js
+window.openRustChatbot = {
+  onEvent: (name) => {
+    // Example: count approved event names locally; use your consent checks
+    // before recording anything or calling an analytics service.
+  },
+};
+```
+
+- `chat_opened`: a visitor manually opens the panel, not an automatic reopen on a later page.
+- `chat_started`: the first valid non-empty message the UI accepts in the displayed conversation,
+  including a chat that has not had a server response yet. It is an attempt, not a received lead.
+  Subsequent messages and a restored conversation do not count as another start.
+- `chat_reply_completed`: a completed response to a visitor message (not a lead confirmation).
+
+These are engagement events, not conversions. The callback never receives text, contact
+details, session tokens, URLs or visitor IDs. Callback failures do not interrupt chat.
+For authoritative model-call and reply counts use the server's usage reporting, not browser events.
+
 ## Knowledge base
 
 Point `KNOWLEDGE_BASE_PATH` at a Markdown file. Each heading starts a section; long sections are split into overlapping chunks. See [`examples/knowledge-base.md`](examples/knowledge-base.md). Restart the server after editing it.
