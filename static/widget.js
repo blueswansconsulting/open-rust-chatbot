@@ -4,7 +4,8 @@
  * Optional config, set before the script tag:
  *   window.openRustChatbot = { title, subtitle, greeting, placeholder, serverUrl, turnstileToken,
  *                              avatar, avatarMotion, attention, teaser, teaserFallback, label,
- *                              tabAlert, replySound };
+ *                              tabAlert, replySound, onEvent };
+ * onEvent is an optional callback receiving a fixed event name only, never visitor text or IDs.
  * serverUrl may include a path when the server is behind a sub-path, e.g. https://example.com/chat
  * Any of title, subtitle, greeting, placeholder and privacyUrl left out are read once from
  * <base>/config when the server provides it (multi-site mode); options set here always win.
@@ -29,6 +30,15 @@
   window.__openRustChatbotLoaded = true;
 
   var options = window.openRustChatbot || {};
+  // No analytics transport, storage or identifier by default. A host may opt in
+  // to a callback, decide consent and record its own aggregate event counts.
+  function emitEvent(name) {
+    if (typeof options.onEvent !== 'function') return;
+    try {
+      var result = options.onEvent(name);
+      if (result && typeof result.catch === 'function') result.catch(function () {});
+    } catch (_) {} // analytics must never interrupt the chat
+  }
   var script = document.currentScript;
   // The server may live at a sub-path (e.g. https://example.com/chat/widget.js), so derive the
   // base from where this script was loaded: <base>/ws and <base>/widget.css.
@@ -554,6 +564,7 @@
     var current = null;
     var typing = null;
     var waiting = false;
+    var awaitingVisitorReply = false;
     var greeted = false;
     var greetingNode = null;
     var replyTimer = null;
@@ -610,6 +621,7 @@
 
     function setWaiting(value) {
       waiting = value;
+      if (!value) awaitingVisitorReply = false;
       sendBtn.disabled = value;
       clearTimeout(replyTimer);
       clearTimeout(slowTimer);
@@ -707,6 +719,7 @@
         }
         restoredFromStorage = false;
       } else if (frame.type === 'done') {
+        var completedVisitorReply = awaitingVisitorReply && waiting;
         if (current) {
           linkify(current);
           announce(current.textContent);
@@ -716,6 +729,7 @@
         saveTranscript();
         flagTab();
         sound.chime();
+        if (completedVisitorReply) emitEvent('chat_reply_completed');
       } else if (frame.type === 'error') {
         current = null;
         setWaiting(false);
@@ -968,6 +982,7 @@
     }
 
     function open(opts) {
+      var wasOpen = panel.dataset.open === 'true';
       panel.dataset.open = 'true';
       store.set('open', '1');
       store.set('prompted', '1');
@@ -983,7 +998,10 @@
         greetingNode = append('assistant', TEXT.greeting);
       }
       connect();
-      if (!opts || opts.focus !== false) input.focus();
+      if (!opts || opts.focus !== false) {
+        input.focus();
+        if (!wasOpen) emitEvent('chat_opened'); // exclude quiet restore on navigation
+      }
     }
 
     function close() {
@@ -1421,11 +1439,14 @@
       e.preventDefault();
       var text = input.value.trim();
       if (!text || waiting || outage) return;
+      var firstVisitorMessage = !messages.querySelector('.orc-msg-user');
       append('user', text);
       saveTranscript();
       input.value = '';
       setWaiting(true);
+      awaitingVisitorReply = true;
       send(text);
+      if (firstVisitorMessage) emitEvent('chat_started'); // first valid UI attempt, not server receipt
     });
   }
 
