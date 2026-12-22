@@ -106,7 +106,7 @@ static EMAIL_IN_TEXT: LazyLock<Regex> =
 
 /// Deterministic stand-in for a model: searches the knowledge base for questions,
 /// proposes a lead when the visitor shares an email address, otherwise replies politely.
-fn mock_stream(messages: &[Message], token_delay: Duration) -> EventStream {
+fn mock_stream(messages: &[Message], token_delay: Duration, lead_enabled: bool) -> EventStream {
     let last_user = messages
         .iter()
         .rev()
@@ -120,14 +120,16 @@ fn mock_stream(messages: &[Message], token_delay: Duration) -> EventStream {
                 let v: Value = serde_json::from_str(&m.content).unwrap_or_default();
                 if let Some(text) = v["results"][0]["text"].as_str() {
                     format!("Here's what I found: {}", text.chars().take(240).collect::<String>())
-                } else if v["status"] == "awaiting_visitor_confirmation" {
+                } else if lead_enabled && v["status"] == "awaiting_visitor_confirmation" {
                     "Please check your details and press confirm.".to_owned()
-                } else {
+                } else if lead_enabled {
                     "I couldn't find that. If you share your name and email, the team can follow up.".to_owned()
+                } else {
+                    "I couldn't find that in the knowledge base.".to_owned()
                 }
             }
             _ => {
-                if let Some(email) = EMAIL_IN_TEXT.find(&last_user) {
+                if let Some(email) = EMAIL_IN_TEXT.find(&last_user).filter(|_| lead_enabled) {
                     let mut arguments = Map::new();
                     arguments.insert("name".into(), json!("Website visitor"));
                     arguments.insert("email".into(), json!(email.as_str()));
@@ -136,13 +138,18 @@ fn mock_stream(messages: &[Message], token_delay: Duration) -> EventStream {
                     yield Ok(LlmEvent::ToolCall(ToolCall { id: "mock-lead".into(), name: "propose_lead".into(), arguments }));
                     return;
                 }
-                if last_user.contains('?') {
+                if !lead_enabled && EMAIL_IN_TEXT.is_match(&last_user) {
+                    "This chat cannot collect contact details. Please ask a general question instead.".to_owned()
+                } else if last_user.contains('?') {
                     let mut arguments = Map::new();
                     arguments.insert("query".into(), json!(last_user.clone()));
                     yield Ok(LlmEvent::ToolCall(ToolCall { id: "mock-search".into(), name: "search_knowledge_base".into(), arguments }));
                     return;
+                } else if lead_enabled {
+                    "Hi! Ask me a question about the business, or share your email and I'll pass it to the team.".to_owned()
+                } else {
+                    "Hi! Ask me a general question about the business.".to_owned()
                 }
-                "Hi! Ask me a question about the business, or share your email and I'll pass it to the team.".to_owned()
             }
         };
         for token in split_keep_whitespace(&reply) {
@@ -449,7 +456,11 @@ impl Llm {
                 .collect()
         };
         match &self.config {
-            LlmConfig::Mock { token_delay } => Ok(mock_stream(messages, *token_delay)),
+            LlmConfig::Mock { token_delay } => Ok(mock_stream(
+                messages,
+                *token_delay,
+                tools.iter().any(|tool| tool.name == "propose_lead"),
+            )),
             LlmConfig::OpenClaw {
                 bridge_url,
                 token,
@@ -658,7 +669,7 @@ mod tests {
             .await;
         assert!(matches!(&q[0], Ok(LlmEvent::ToolCall(c)) if c.name == "search_knowledge_base"));
         let e: Vec<_> = llm
-            .stream(&[Message::new(Role::User, "I'm sam@example.com")], &[])
+            .stream(&[Message::new(Role::User, "I'm sam@example.com")], &crate::tools::definitions())
             .await
             .unwrap()
             .collect()
@@ -666,6 +677,40 @@ mod tests {
         assert!(
             matches!(&e[0], Ok(LlmEvent::ToolCall(c)) if c.name == "propose_lead" && c.arguments["email"] == "sam@example.com")
         );
+    }
+
+    #[tokio::test]
+    async fn mock_with_lead_capture_disabled_never_asks_for_or_proposes_contact() {
+        let llm = Llm::new(
+            LlmConfig::Mock {
+                token_delay: Duration::ZERO,
+            },
+            reqwest::Client::new(),
+        );
+        let tools: Vec<_> = crate::tools::definitions()
+            .into_iter()
+            .filter(|tool| tool.name != "propose_lead")
+            .collect();
+        for messages in [
+            vec![Message::new(Role::User, "Here is qa@example.test")],
+            vec![Message::new(Role::User, "Hello")],
+            vec![
+                Message::new(Role::User, "Is that available?"),
+                Message::new(Role::Tool, r#"{"results":[]}"#),
+            ],
+        ] {
+            let events: Vec<_> = llm.stream(&messages, &tools).await.unwrap().collect().await;
+            let response = events
+                .into_iter()
+                .map(|event| match event.unwrap() {
+                    LlmEvent::Token(text) => text,
+                    LlmEvent::ToolCall(call) => panic!("unexpected tool call: {}", call.name),
+                })
+                .collect::<String>();
+            assert!(!response.contains("qa@example.test"));
+            assert!(!response.contains("share your"));
+            assert!(!response.contains("team can follow up"));
+        }
     }
 
     // ---- NVIDIA ---------------------------------------------------------------------------
