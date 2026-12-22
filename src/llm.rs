@@ -669,7 +669,10 @@ mod tests {
             .await;
         assert!(matches!(&q[0], Ok(LlmEvent::ToolCall(c)) if c.name == "search_knowledge_base"));
         let e: Vec<_> = llm
-            .stream(&[Message::new(Role::User, "I'm sam@example.com")], &crate::tools::definitions())
+            .stream(
+                &[Message::new(Role::User, "I'm sam@example.com")],
+                &crate::tools::definitions(),
+            )
             .await
             .unwrap()
             .collect()
