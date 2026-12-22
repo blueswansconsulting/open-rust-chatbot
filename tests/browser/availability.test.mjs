@@ -923,3 +923,48 @@ await run('without storage there is no mute button and no sound', async (page) =
   await page.click('[data-testid=orc-bubble]');
   assert.equal(await page.isVisible('.orc-mute'), false);
 });
+
+await run('opt-in engagement callback reports fixed names only, never messages or automatic reopen', async (page) => {
+  await startServer();
+  await page.addInitScript(() => {
+    window.qaEvents = [];
+    window.openRustChatbot = {onEvent: (...args) => window.qaEvents.push(args)};
+  });
+  await page.goto(BASE + '/');
+  await page.waitForSelector('[data-testid=orc-bubble]', {state: 'visible', timeout: 5000});
+  assert.deepEqual(await page.evaluate(() => window.qaEvents), []);
+  await page.click('[data-testid=orc-bubble]');
+  await page.press('.orc-input', 'Enter'); // empty input
+  assert.deepEqual(await page.evaluate(() => window.qaEvents), [['chat_opened']]);
+
+  await page.fill('.orc-input', 'What are your opening hours? Synthetic marker QA-CONTENT-9');
+  await page.press('.orc-input', 'Enter');
+  await page.waitForFunction(() => window.qaEvents.length === 3);
+  assert.deepEqual(await page.evaluate(() => window.qaEvents),
+    [['chat_opened'], ['chat_started'], ['chat_reply_completed']]);
+
+  await page.fill('.orc-input', 'A different synthetic QA message');
+  await page.press('.orc-input', 'Enter');
+  await page.waitForFunction(() => window.qaEvents.length === 4);
+  assert.deepEqual(await page.evaluate(() => window.qaEvents),
+    [['chat_opened'], ['chat_started'], ['chat_reply_completed'], ['chat_reply_completed']]);
+
+  await page.reload();
+  await page.waitForSelector('.orc-panel[data-open="true"]', {timeout: 10000});
+  assert.deepEqual(await page.evaluate(() => window.qaEvents), [], 'quiet restored panel is not an open');
+  await page.fill('.orc-input', 'Continue this synthetic conversation');
+  await page.press('.orc-input', 'Enter');
+  await page.waitForFunction(() => window.qaEvents.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.qaEvents), [['chat_reply_completed']],
+    'continued conversation is not a second start');
+
+  await page.evaluate(() => {
+    window.openRustChatbot.onEvent = () => { throw new Error('analytics unavailable'); };
+  });
+  await page.click('.orc-close');
+  await page.click('[data-testid=orc-bubble]');
+  await page.fill('.orc-input', 'Can you still answer?');
+  await page.press('.orc-input', 'Enter');
+  await page.waitForSelector('.orc-send:not([disabled])', {timeout: 5000});
+  assert.equal(await page.locator('.orc-msg-user').last().textContent(), 'Can you still answer?');
+});
